@@ -186,6 +186,11 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(ErrorCode.METHOD_NOT_ALLOWED.getStatus()).body(problem);
     }
 
+    @ExceptionHandler(org.springframework.web.context.request.async.AsyncRequestNotUsableException.class)
+    public void handleDisconnectedClient() {
+        // A disconnected SSE client cannot receive an error response.
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> handleUnexpectedException(
             Exception ex, HttpServletRequest request) {

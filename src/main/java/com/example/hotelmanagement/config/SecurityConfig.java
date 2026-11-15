@@ -108,7 +108,12 @@ public class SecurityConfig {
                                         .accessDeniedHandler(restAccessDeniedHandler))
                 .authorizeHttpRequests(
                         auth ->
-                                auth.requestMatchers(
+                                auth.requestMatchers(request ->
+                                                request.getDispatcherType() == jakarta.servlet.DispatcherType.ASYNC
+                                                        && request.getRequestURI().equals(request.getContextPath()
+                                                                + "/api/v1/notifications/stream"))
+                                        .permitAll()
+                                        .requestMatchers(
                                                 HttpMethod.POST,
                                                 "/api/v1/auth/register",
                                                 "/api/v1/auth/login",

@@ -21,7 +21,7 @@ public class ReceptionNotificationService {
     private final OperationsStore db;
 
     public record Notice(
-            long id, Long bookingId, String code, String type, Instant createdAt, boolean read) {}
+            long id, Long bookingId, Long supportTicketId, String code, String type, Instant createdAt, boolean read) {}
 
     public record Feed(long unread, long version, List<Notice> items) {}
 
@@ -41,8 +41,8 @@ public class ReceptionNotificationService {
         var rows =
                 db.rows(
                         """
-                SELECT n.id,n.booking_id,n.type,n.created_at,n.read_at,b.booking_code FROM notifications n
-                LEFT JOIN bookings b ON b.id=n.booking_id WHERE n.user_id=? AND n.type LIKE 'RECEPTION_%'
+                SELECT n.id,n.booking_id,n.support_ticket_id,n.type,n.created_at,n.read_at,COALESCE(t.ticket_code,b.booking_code) AS code FROM notifications n
+                LEFT JOIN bookings b ON b.id=n.booking_id LEFT JOIN support_tickets t ON t.id=n.support_ticket_id WHERE n.user_id=? AND n.type LIKE 'RECEPTION_%'
                 ORDER BY n.id DESC LIMIT 20
                 """,
                         user);
@@ -55,7 +55,8 @@ public class ReceptionNotificationService {
                                         new Notice(
                                                 n.id("id"),
                                                 n.id("booking_id"),
-                                                n.s("booking_code"),
+                                                n.id("support_ticket_id"),
+                                                n.s("code"),
                                                 n.s("type").substring(10),
                                                 n.time("created_at"),
                                                 n.time("read_at") != null))

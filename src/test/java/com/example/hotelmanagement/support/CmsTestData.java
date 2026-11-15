@@ -36,6 +36,8 @@ public final class CmsTestData {
                     "service_usages",
                     "services",
                     "service_categories",
+                    "support_messages",
+                    "support_tickets",
                     "booking_cancellations",
                     "booking_change_requests",
                     "booking_status_history",

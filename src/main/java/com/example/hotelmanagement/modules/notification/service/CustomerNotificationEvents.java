@@ -5,6 +5,7 @@ import com.example.hotelmanagement.modules.reception.GuestMessageService.Booking
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.*;
@@ -15,6 +16,7 @@ import java.util.*;
 @RequiredArgsConstructor
 public class CustomerNotificationEvents {
     private final OperationsStore db;
+    private final ApplicationEventPublisher events;
 
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
@@ -60,26 +62,31 @@ public class CustomerNotificationEvents {
                             + " VND · "
                             + booking.s("booking_code");
         }
-        db.insert(
+        var now = java.time.Instant.now();
+        long notice = db.insert(
                 "notifications",
-                "user_id,booking_id,outbox_event_id,deduplication_key,type,title,body",
+                "user_id,booking_id,outbox_event_id,deduplication_key,type,title,body,created_at",
                 user,
                 event.booking(),
                 outbox,
                 key,
                 event.type(),
                 label,
-                body);
+                body,
+                OperationsStore.ts(now));
         db.insert(
                 "notification_deliveries",
                 "notification_id,outbox_event_id,channel,recipient_address,deduplication_key,status,attempts,sent_at",
-                db.one("SELECT id FROM notifications WHERE deduplication_key=?", key).id("id"),
+                notice,
                 outbox,
                 "IN_APP",
                 "USER:" + user,
                 key,
                 "SENT",
                 1,
-                OperationsStore.ts(java.time.Instant.now()));
+                OperationsStore.ts(now));
+        events.publishEvent(new CustomerNotificationPublisher.Delivery(user,
+                new CustomerNotificationService.Notice(
+                        notice, event.booking(), null, event.type(), label, body, null, now)));
     }
 }

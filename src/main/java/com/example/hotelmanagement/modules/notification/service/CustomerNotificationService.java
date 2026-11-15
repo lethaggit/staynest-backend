@@ -23,6 +23,7 @@ public class CustomerNotificationService {
     public record Notice(
             Long id,
             Long bookingId,
+            Long supportTicketId,
             String type,
             String title,
             String body,
@@ -37,6 +38,7 @@ public class CustomerNotificationService {
                         new Notice(
                                 n.getId(),
                                 n.getBookingId(),
+                                n.getSupportTicketId(),
                                 n.getType(),
                                 n.getTitle(),
                                 n.getBody(),
@@ -56,7 +58,8 @@ public class CustomerNotificationService {
                         .filter(
                                 x ->
                                         (x.getType().startsWith("BOOKING_")
-                                                || x.getType().startsWith("PAYMENT_")))
+                                                || x.getType().startsWith("PAYMENT_")
+                                                || "SUPPORT_REPLIED".equals(x.getType())))
                         .orElseThrow(() -> new ResourceNotFoundException("Notification", id));
         if (n.getReadAt() == null) n.setReadAt(Instant.now());
     }

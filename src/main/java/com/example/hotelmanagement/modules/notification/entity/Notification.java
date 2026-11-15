@@ -22,6 +22,9 @@ public class Notification {
     @Column(name = "booking_id")
     private Long bookingId;
 
+    @Column(name = "support_ticket_id")
+    private Long supportTicketId;
+
     @Column(name = "outbox_event_id")
     private Long outboxEventId;
 

@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 public enum ErrorCode {
     VALIDATION_ERROR(
             HttpStatus.BAD_REQUEST, "Validation Failed", "One or more request fields are invalid"),
+    TOO_MANY_REQUESTS(HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests", "Too many open notification streams"),
     PAYLOAD_TOO_LARGE(
             HttpStatus.PAYLOAD_TOO_LARGE,
             "Payload Too Large",

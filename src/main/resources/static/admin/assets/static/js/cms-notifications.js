@@ -66,8 +66,11 @@
                 list.append(empty);
             }
             for (const item of data.items) {
-                const link = document.createElement(bell.dataset.canBooking === 'true' ? 'a' : 'div');
-                if (link.tagName === 'A') link.href = item.type.includes('REFUND_') && bell.dataset.cashierBase ? bell.dataset.cashierBase+'?'+new URLSearchParams({booking:item.bookingId,tab:'refunds'}) : bell.dataset.bookingBase + item.bookingId;
+                const isSupport = item.supportTicketId != null;
+                const canNavigate = isSupport ? bell.dataset.canSupport === 'true' : bell.dataset.canBooking === 'true' && item.bookingId != null;
+                const link = document.createElement(canNavigate ? 'a' : 'div');
+                if (canNavigate && isSupport) link.href = bell.dataset.supportBase + item.supportTicketId;
+                else if (canNavigate) link.href = item.type.includes('REFUND_') && bell.dataset.cashierBase ? bell.dataset.cashierBase+'?'+new URLSearchParams({booking:item.bookingId,tab:'refunds'}) : bell.dataset.bookingBase + item.bookingId;
                 link.className = 'dropdown-item reception-notice' + (item.read ? '' : ' unread');
                 const title = document.createElement('strong');
                 title.textContent = (bell.dataset['event' + item.type.toLowerCase().replace(/(^|_)([a-z])/g, (_, a, b) => b.toUpperCase())]

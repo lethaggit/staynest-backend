@@ -37,6 +37,8 @@ import java.text.ParseException;
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    public static final String ACCESS_EXPIRES_AT = "hotel.jwt.accessExpiresAt";
+
     private final JwtTokenProvider jwtTokenProvider;
     private final CustomUserDetailsService userDetailsService;
     private final JsonMapper jsonMapper;
@@ -90,6 +92,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             userDetails, null, userDetails.getAuthorities());
             authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
             SecurityContextHolder.getContext().setAuthentication(authentication);
+            request.setAttribute(ACCESS_EXPIRES_AT, claims.getExpirationTime().toInstant());
         } catch (UnauthorizedException ex) {
             SecurityContextHolder.clearContext();
             request.setAttribute(SecurityConstants.AUTH_ERROR_CODE_ATTR, ex.getErrorCode());
