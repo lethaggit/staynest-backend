@@ -563,6 +563,13 @@ public class BookingService {
                         "END",
                         action.equals("NO_SHOW") ? "NO_SHOW" : "CANCELLED");
             setLine(id, line, status, reason);
+            db.update(
+                    """
+                    UPDATE booking_change_requests SET status='WITHDRAWN', handled_at=CURRENT_TIMESTAMP(6)
+                    WHERE booking_id=? AND booking_room_id=? AND status='PENDING'
+                    """,
+                    id,
+                    lineKey);
         }
         if (fee.signum() > 0)
             ledger.charge(
@@ -601,7 +608,7 @@ public class BookingService {
             closePendingOnlinePayments(id);
             db.update(
                     "UPDATE booking_qr_tokens SET revoked_at=CURRENT_TIMESTAMP(6) WHERE"
-                        + " booking_id=? AND revoked_at IS NULL",
+                            + " booking_id=? AND revoked_at IS NULL",
                     id);
             db.update(
                     "UPDATE voucher_redemptions SET"

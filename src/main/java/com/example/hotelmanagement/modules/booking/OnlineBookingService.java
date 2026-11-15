@@ -118,6 +118,10 @@ public class OnlineBookingService {
 
     @PreAuthorize("hasAuthority('booking.create')")
     public Map<String, Object> init(Cart input) {
+        return hold(input, null);
+    }
+
+    private Map<String, Object> hold(Cart input, Long original) {
         String request = db.required(input.requestKey(), 64);
         db.require(request.matches("[A-Za-z0-9_-]{16,64}"), "input");
         inventory.lock();
@@ -127,7 +131,11 @@ public class OnlineBookingService {
                         "SELECT * FROM bookings WHERE customer_id=? AND online_request_key=?",
                         c.id("id"),
                         request);
-        if (!existing.isEmpty()) return view(existing.get(0), true);
+        if (!existing.isEmpty()) {
+            if (!Objects.equals(original, existing.get(0).id("rebooked_from_id")))
+                throw conflict("Mã yêu cầu đã được dùng cho đơn khác.");
+            return view(existing.get(0), true);
+        }
         var rooms = cart(input);
         if (db.count(
                         """
@@ -160,9 +168,65 @@ public class OnlineBookingService {
                         input.expectedTotal(),
                         code,
                         true);
-        db.update("UPDATE bookings SET online_request_key=? WHERE id=?", request, id);
+        db.update(
+                "UPDATE bookings SET online_request_key=?,rebooked_from_id=? WHERE id=?",
+                request,
+                original,
+                id);
         snapshot(id, contact, List.of());
         return view(owned(id), true);
+    }
+
+    public record Rebook(
+            LocalDate newCheckInDate,
+            LocalDate newCheckOutDate,
+            String requestKey,
+            BigDecimal expectedTotal) {}
+
+    @PreAuthorize("hasAuthority('booking.create')")
+    @Transactional(readOnly = true)
+    public Quote rebookQuote(long id, Rebook input) {
+        var cart = rebookCart(id, input);
+        return quote(cart);
+    }
+
+    @PreAuthorize("hasAuthority('booking.create')")
+    public Map<String, Object> rebook(long id, Rebook input) {
+        inventory.lock();
+        return hold(rebookCart(id, input), id);
+    }
+
+    private Cart rebookCart(long id, Rebook input) {
+        var prior = owned(id);
+        db.require("CHECKED_OUT".equals(prior.s("status")), "state");
+        var rooms =
+                bookings.lines(id).stream()
+                        .filter(l -> "CHECKED_OUT".equals(l.s("status")))
+                        .map(
+                                l ->
+                                        new RoomInput(
+                                                l.id("room_type_id"),
+                                                input.newCheckInDate(),
+                                                input.newCheckOutDate(),
+                                                l.n("adults"),
+                                                l.n("children")))
+                        .toList();
+        return new Cart(
+                rooms,
+                null,
+                input.requestKey(),
+                input.expectedTotal(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                prior.s("special_requests"));
     }
 
     private List<RoomInput> cart(Cart input) {
@@ -469,17 +533,20 @@ public class OnlineBookingService {
                 """;
         String where = " WHERE " + OWN;
         List<Object> args = new ArrayList<>(List.of(db.actor()));
-        if (!state.isEmpty()) {
+        if (!state.isEmpty() && !"ALL".equals(state)) {
             Instant now = Instant.now();
             if ("EXPIRED".equals(state)) {
                 where += " AND " + expired;
                 args.add(ts(now));
             } else if ("UPCOMING".equals(state)) {
                 where +=
-                        " AND (b.status IN ('CONFIRMED','CHECKED_IN') OR (b.status='PENDING' AND"
-                                + " NOT "
+                        " AND (b.status='CHECKED_IN' OR (b.status='CONFIRMED' AND EXISTS (SELECT 1"
+                            + " FROM booking_rooms r WHERE r.booking_id=b.id AND"
+                            + " r.status='CONFIRMED' AND r.check_out_date>=?)) OR"
+                            + " (b.status='PENDING' AND NOT "
                                 + expired
                                 + "))";
+                args.add(db.today());
                 args.add(ts(now));
             } else {
                 if ("COMPLETED".equals(state)) state = "CHECKED_OUT";
@@ -563,7 +630,8 @@ public class OnlineBookingService {
         var status = state(b);
         if ("CANCELLED".equals(status)) return view(b, true);
         if ("EXPIRED".equals(status)) throw expired();
-        var cancellation = cancellation(b, bookings.lines(id), ledger.balance(id), Instant.now());
+        var cancellation =
+                cancellation(b, bookings.lines(id), ledger.balance(id), Instant.now(), false);
         if (!Boolean.TRUE.equals(cancellation.get("allowed")))
             throw conflict(
                     "Đơn không còn đủ điều kiện hủy trực tuyến. Vui lòng liên hệ khách sạn.");
@@ -815,6 +883,38 @@ public class OnlineBookingService {
                                 first.id("room_type_id"),
                                 "type",
                                 first.s("room_type_name_snapshot")));
+        var now = Instant.now();
+        boolean canChange =
+                "CONFIRMED".equals(state)
+                        && lines.stream()
+                                .anyMatch(
+                                        l ->
+                                                "CONFIRMED".equals(l.s("status"))
+                                                        && now.isBefore(
+                                                                l.time("expected_check_in_at")));
+        boolean completed = "CHECKED_OUT".equals(state);
+        boolean hasInvoice =
+                db.count("SELECT COUNT(*) FROM invoices WHERE booking_id=? AND status='ISSUED'", id)
+                        > 0;
+        boolean reviewed =
+                completed && db.count("SELECT COUNT(*) FROM reviews WHERE booking_id=?", id) > 0;
+        long completedRooms =
+                lines.stream().filter(l -> "CHECKED_OUT".equals(l.s("status"))).count();
+        boolean canRebook = completed && completedRooms >= 1 && completedRooms <= 5;
+        result.putAll(
+                fields(
+                        "canChange",
+                        canChange && !hasInvoice,
+                        "hasInvoice",
+                        hasInvoice,
+                        "canReview",
+                        completed && !reviewed,
+                        "reviewed",
+                        reviewed,
+                        "canRebook",
+                        canRebook,
+                        "cancellation",
+                        cancellation(b, lines, balance, now, detail)));
         if (!detail) return result;
         var policy = bookings.policy(b);
         var p = lastPayment(id);
@@ -824,6 +924,18 @@ public class OnlineBookingService {
                         .map(
                                 l ->
                                         fields(
+                                                "id",
+                                                l.id("id"),
+                                                "expectedCheckInAt",
+                                                l.time("expected_check_in_at"),
+                                                "expectedCheckOutAt",
+                                                l.time("expected_check_out_at"),
+                                                "canChange",
+                                                canChange
+                                                        && !hasInvoice
+                                                        && "CONFIRMED".equals(l.s("status"))
+                                                        && now.isBefore(
+                                                                l.time("expected_check_in_at")),
                                                 "typeId",
                                                 l.id("room_type_id"),
                                                 "name",
@@ -888,6 +1000,43 @@ public class OnlineBookingService {
                         stays,
                         "nights",
                         pricing,
+                        "amenities",
+                        db
+                                .rows(
+                                        """
+                                SELECT DISTINCT a.name FROM amenities a JOIN room_type_amenities x ON a.id=x.amenity_id
+                                JOIN booking_rooms br ON x.room_type_id=br.room_type_id WHERE br.booking_id=? AND a.is_active=TRUE
+                                ORDER BY a.name
+                                """,
+                                        id)
+                                .stream()
+                                .map(r -> r.s("name"))
+                                .toList(),
+                        "charges",
+                        db
+                                .rows(
+                                        """
+                                SELECT id,kind,description,service_date,amount FROM booking_charges WHERE booking_id=?
+                                AND status='POSTED' ORDER BY service_date,id
+                                """,
+                                        id)
+                                .stream()
+                                .map(
+                                        r ->
+                                                fields(
+                                                        "id",
+                                                        r.id("id"),
+                                                        "kind",
+                                                        r.s("kind"),
+                                                        "description",
+                                                        r.s("description"),
+                                                        "date",
+                                                        r.date("service_date"),
+                                                        "amount",
+                                                        r.money("amount")))
+                                .toList(),
+                        "refundedAmount",
+                        balance.refunded(),
                         "voucherCode",
                         v == null ? null : v.s("code"),
                         "voucherDiscount",
@@ -904,8 +1053,6 @@ public class OnlineBookingService {
                         policy.cancellation(),
                         "timezone",
                         policy.timezone(),
-                        "cancellation",
-                        cancellation(b, lines, balance, Instant.now()),
                         "paymentStatus",
                         p == null ? null : p.s("status"),
                         "sandboxEnabled",
@@ -941,7 +1088,7 @@ public class OnlineBookingService {
     }
 
     private Map<String, Object> cancellation(
-            Row b, List<Row> lines, BookingLedger.Balance balance, Instant now) {
+            Row b, List<Row> lines, BookingLedger.Balance balance, Instant now, boolean estimate) {
         var policy = bookings.policy(b).cancellation();
         Instant deadline =
                 lines.stream()
@@ -964,6 +1111,23 @@ public class OnlineBookingService {
                                                                 || !now.isBefore(
                                                                         l.time(
                                                                                 "expected_check_in_at"))));
+        if (!estimate) return fields("allowed", allowed);
+        BigDecimal refundable = balance.refundDue();
+        if (allowed) {
+            BigDecimal credits =
+                    db.sum(
+                            """
+                    SELECT COALESCE(SUM(ch.amount),0) FROM booking_charges ch
+                    JOIN booking_rooms r ON r.id=ch.booking_room_id
+                    LEFT JOIN booking_room_nights n ON n.id=ch.booking_room_night_id
+                    WHERE ch.booking_id=? AND r.status IN ('PENDING','CONFIRMED') AND ch.status='POSTED'
+                    AND (ch.source_key LIKE 'GUEST-ADDON:%' OR (n.inventory_state IN ('HELD','RESERVED')
+                    AND ((ch.kind IN ('ROOM','ROOM_ADJUSTMENT') AND ch.source_key LIKE 'ROOM:%')
+                        OR (ch.kind='TAX' AND ch.adjusts_charge_id IS NULL AND ch.source_key LIKE 'ROOM-TAX:%'))))
+                    """,
+                            b.id("id"));
+            refundable = credits.subtract(balance.debt());
+        }
         BigDecimal fee = ZERO;
         if ("CONFIRMED".equals(state)) {
             for (var l : lines) {
@@ -1000,7 +1164,7 @@ public class OnlineBookingService {
                 "fee",
                 fee,
                 "estimatedRefund",
-                allowed ? balance.net().subtract(fee).max(ZERO) : balance.refundDue());
+                allowed ? refundable.subtract(fee).max(ZERO) : refundable);
     }
 
     private Row currentVoucher(long id) {
@@ -1045,11 +1209,11 @@ public class OnlineBookingService {
         return s;
     }
 
-    private Row owned(long id) {
+    Row owned(long id) {
         return found(db.rows("SELECT b.* FROM bookings b WHERE b.id=? AND " + OWN, id, db.actor()));
     }
 
-    private Row customer() {
+    Row customer() {
         return found(db.rows("SELECT * FROM customers WHERE user_id=?", db.actor()));
     }
 
@@ -1245,7 +1409,7 @@ public class OnlineBookingService {
         db.require(page >= 0 && size >= 1 && size <= 100, "input");
     }
 
-    private static <T> Page<T> page(
+    static <T> Page<T> page(
             List<T> values, long total, int page, int size, Map<String, Long> stats) {
         var pages = (int) ((total + size - 1) / size);
         return new Page<>(
@@ -1261,7 +1425,7 @@ public class OnlineBookingService {
                 stats);
     }
 
-    private static Map<String, Object> fields(Object... pairs) {
+    static Map<String, Object> fields(Object... pairs) {
         Map<String, Object> result = new LinkedHashMap<>();
         for (int i = 0; i < pairs.length; i += 2) result.put((String) pairs[i], pairs[i + 1]);
         return result;

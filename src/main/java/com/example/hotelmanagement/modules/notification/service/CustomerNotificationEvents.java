@@ -25,6 +25,7 @@ public class CustomerNotificationEvents {
                     case "BOOKING_CONFIRMED" -> "Đặt phòng đã được xác nhận";
                     case "BOOKING_CANCELLED" -> "Đặt phòng đã được hủy";
                     case "BOOKING_CHANGED" -> "Đặt phòng đã được điều chỉnh";
+                    case "BOOKING_CHANGE_REJECTED" -> "Yêu cầu đổi lịch không được chấp nhận";
                     case "BOOKING_NO_SHOW" -> "Thông báo khách chưa đến";
                     case "PAYMENT_COLLECTED" -> "Khách sạn đã ghi nhận thanh toán";
                     case "PAYMENT_REFUNDED" -> "Khách sạn đã ghi nhận hoàn tiền";
@@ -34,7 +35,7 @@ public class CustomerNotificationEvents {
         var booking =
                 db.one(
                         "SELECT b.booking_code,c.user_id FROM bookings b JOIN customers c ON"
-                            + " c.id=b.customer_id WHERE b.id=?",
+                                + " c.id=b.customer_id WHERE b.id=?",
                         event.booking());
         Long user = booking.id("user_id");
         if (user == null) return;

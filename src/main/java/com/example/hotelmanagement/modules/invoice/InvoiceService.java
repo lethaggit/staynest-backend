@@ -2,6 +2,8 @@ package com.example.hotelmanagement.modules.invoice;
 
 import static com.example.hotelmanagement.modules.booking.OperationsStore.*;
 
+import com.example.hotelmanagement.common.exception.BusinessException;
+import com.example.hotelmanagement.common.exception.ErrorCode;
 import com.example.hotelmanagement.modules.booking.OperationsStore;
 import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
 
@@ -18,6 +20,7 @@ import java.io.*;
 import java.math.BigDecimal;
 import java.nio.file.*;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 
 @Service
@@ -169,14 +172,136 @@ public class InvoiceService {
                 reason);
     }
 
+    public record Buyer(
+            String name,
+            String company,
+            String email,
+            String phone,
+            String address,
+            String taxCode) {}
+
+    public record InvoiceLine(
+            int number,
+            String kind,
+            String description,
+            LocalDate date,
+            BigDecimal quantity,
+            BigDecimal unitPrice,
+            BigDecimal amount) {}
+
+    public record PaymentLine(
+            String code, String kind, String method, BigDecimal amount, Instant paidAt) {}
+
+    public record CustomerInvoice(
+            String invoiceNumber,
+            String bookingCode,
+            String currency,
+            Instant issuedAt,
+            Seller seller,
+            Buyer buyer,
+            List<InvoiceLine> lines,
+            List<PaymentLine> payments,
+            BigDecimal subtotal,
+            BigDecimal tax,
+            BigDecimal total) {}
+
+    @PreAuthorize("hasAuthority('invoice.read.own')")
+    @Transactional(readOnly = true)
+    public CustomerInvoice customerInvoice(long booking) {
+        var invoice = ownedInvoice(booking);
+        var lines =
+                db
+                        .rows(
+                                "SELECT * FROM invoice_lines WHERE invoice_id=? ORDER BY"
+                                    + " line_number",
+                                invoice.id("id"))
+                        .stream()
+                        .map(
+                                line ->
+                                        new InvoiceLine(
+                                                line.n("line_number"),
+                                                line.s("kind"),
+                                                line.s("description"),
+                                                line.date("service_date"),
+                                                line.money("quantity"),
+                                                line.money("unit_price"),
+                                                line.money("amount")))
+                        .toList();
+        var payments =
+                db
+                        .rows(
+                                """
+                SELECT transaction_code, kind, method, amount, paid_at FROM payment_transactions
+                WHERE booking_id=? AND status='SUCCEEDED' ORDER BY paid_at,id
+                """,
+                                booking)
+                        .stream()
+                        .map(
+                                p ->
+                                        new PaymentLine(
+                                                p.s("transaction_code"),
+                                                p.s("kind"),
+                                                p.s("method"),
+                                                p.money("amount"),
+                                                p.time("paid_at")))
+                        .toList();
+        return new CustomerInvoice(
+                invoice.s("invoice_number"),
+                invoice.s("booking_code"),
+                invoice.s("currency"),
+                invoice.time("issued_at"),
+                db.decode(invoice.s("seller_snapshot"), Seller.class),
+                new Buyer(
+                        invoice.s("buyer_name"),
+                        invoice.s("buyer_company_name"),
+                        invoice.s("buyer_email"),
+                        invoice.s("contact_phone"),
+                        invoice.s("buyer_address"),
+                        invoice.s("buyer_tax_code")),
+                lines,
+                payments,
+                invoice.money("subtotal_amount"),
+                invoice.money("tax_amount"),
+                invoice.money("total_amount"));
+    }
+
+    @PreAuthorize("hasAuthority('invoice.read.own')")
+    @Transactional(readOnly = true)
+    public Download downloadCustomerInvoice(long booking) {
+        var invoice = ownedInvoice(booking);
+        return new Download("HD_" + invoice.s("booking_code") + ".pdf", readPdf(invoice));
+    }
+
+    private Row ownedInvoice(long booking) {
+        return db
+                .rows(
+                        """
+                SELECT i.*, b.booking_code, b.contact_phone FROM invoices i
+                JOIN bookings b ON b.id=i.booking_id JOIN customers c ON c.id=b.customer_id
+                WHERE i.booking_id=? AND c.user_id=? AND i.status='ISSUED'
+                ORDER BY i.revision DESC LIMIT 1
+                """,
+                        booking,
+                        db.actor())
+                .stream()
+                .findFirst()
+                .orElseThrow(
+                        () ->
+                                new BusinessException(
+                                        ErrorCode.RESOURCE_NOT_FOUND,
+                                        "Không tìm thấy hóa đơn đã phát hành."));
+    }
+
     @Transactional(readOnly = true)
     public Download download(long id) {
         var invoice = db.one("SELECT invoice_number,pdf_storage_key FROM invoices WHERE id=?", id);
+        return new Download(invoice.s("invoice_number") + ".pdf", readPdf(invoice));
+    }
+
+    private byte[] readPdf(Row invoice) {
         db.require(invoice.s("pdf_storage_key") != null, "missing");
         try {
-            return new Download(
-                    invoice.s("invoice_number") + ".pdf",
-                    Files.readAllBytes(path(invoice.s("pdf_storage_key"))));
+            return Files.readAllBytes(path(invoice.s("pdf_storage_key")));
         } catch (IOException error) {
             db.require(false, "pdf");
             throw new IllegalStateException(error);

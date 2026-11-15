@@ -99,8 +99,9 @@ public class OnlineBookingController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String tab,
             @RequestParam(required = false) String sort) {
-        return ApiResponse.ok(service.mine(page, size, status, sort));
+        return ApiResponse.ok(service.mine(page, size, tab == null ? status : tab, sort));
     }
 
     @GetMapping("/users/guests")

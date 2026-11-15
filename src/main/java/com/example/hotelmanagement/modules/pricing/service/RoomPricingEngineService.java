@@ -99,7 +99,7 @@ public class RoomPricingEngineService {
         }
     }
 
-    @PreAuthorize("hasAuthority('booking.update.any')")
+    @PreAuthorize("hasAnyAuthority('booking.update.any','booking.change.request.own')")
     public Quote quoteAdjustment(Stay stay) {
         try {
             return calculator.quote(

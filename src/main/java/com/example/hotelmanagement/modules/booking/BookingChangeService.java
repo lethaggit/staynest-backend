@@ -3,6 +3,8 @@ package com.example.hotelmanagement.modules.booking;
 import static com.example.hotelmanagement.modules.booking.OperationsStore.*;
 import static com.example.hotelmanagement.modules.pricing.dto.PricingModels.*;
 
+import com.example.hotelmanagement.common.exception.BusinessException;
+import com.example.hotelmanagement.common.exception.ErrorCode;
 import com.example.hotelmanagement.modules.allocation.RoomAllocationService;
 import com.example.hotelmanagement.modules.allocation.RoomAllocationService.Window;
 import com.example.hotelmanagement.modules.payment.BookingLedger;
@@ -95,6 +97,104 @@ public class BookingChangeService {
                             && version == booking.n("version")
                             && difference.compareTo(p.difference()) == 0,
                     "priceChanged");
+        return save(booking, p, change, reason);
+    }
+
+    @PreAuthorize("hasAuthority('booking.change.request.own')")
+    public Review previewCustomer(Row booking, long lineId, Change change) {
+        var p = customerPlan(booking, lineId, change);
+        return new Review(
+                booking.n("version"),
+                p.target(),
+                null,
+                p.difference(),
+                p.fee(),
+                ledger.balance(booking.id("id")).debt().add(p.difference()).negate().max(ZERO),
+                p.window().from(),
+                p.window().to(),
+                false);
+    }
+
+    @PreAuthorize("hasAuthority('booking.change.request.own')")
+    public long requestCustomer(
+            Row booking,
+            long lineId,
+            Change change,
+            String reason,
+            long version,
+            BigDecimal difference) {
+        reason = db.required(reason, 500);
+        var p = customerPlan(booking, lineId, change);
+        if (version != booking.n("version")
+                || difference == null
+                || difference.compareTo(p.difference()) != 0)
+            throw customerConflict(
+                    "Giá hoặc trạng thái đơn đã thay đổi. Vui lòng xem lại báo giá.");
+        long bookingId = booking.id("id");
+        var pending =
+                db.rows(
+                        """
+                SELECT * FROM booking_change_requests WHERE booking_id=? AND booking_room_id=?
+                AND status='PENDING'
+                """,
+                        bookingId,
+                        lineId);
+        for (var r : pending) {
+            if (Objects.equals(r.id("requested_by"), db.actor())
+                    && Objects.equals(r.s("reason"), reason)
+                    && db.decode(r.s("requested_changes"), Saved.class).change().equals(change))
+                return r.id("id");
+        }
+        if (!pending.isEmpty())
+            throw customerConflict("Phòng này đã có yêu cầu đổi lịch đang chờ duyệt.");
+        return save(booking, p, change, reason);
+    }
+
+    private Plan customerPlan(Row booking, long lineId, Change change) {
+        db.require(
+                db.count(
+                                """
+                SELECT COUNT(*) FROM customers WHERE id=? AND user_id=?
+                """,
+                                booking.id("customer_id"),
+                                db.actor())
+                        == 1,
+                "missing");
+        return planCustomerDates(booking, lineId, change);
+    }
+
+    private Plan planCustomerDates(Row booking, long lineId, Change change) {
+        var line = db.bookingRoom(booking.id("id"), lineId);
+        if (!"CONFIRMED".equals(booking.s("status"))
+                || !"CONFIRMED".equals(line.s("status"))
+                || !Instant.now().isBefore(line.time("expected_check_in_at")))
+            throw customerConflict("Phòng đã đến giờ nhận hoặc không còn đủ điều kiện đổi lịch.");
+        var window = new Window(line.id("room_type_id"), change.from(), change.to());
+        bookings.validateWindow(window);
+        db.require(!change.to().isAfter(change.from().plusDays(30)), "dates");
+        var policy = bookings.policy(booking);
+        db.require(
+                Instant.now()
+                        .isBefore(
+                                BookingService.at(
+                                        change.from(),
+                                        policy.checkIn(),
+                                        ZoneId.of(policy.timezone()))),
+                "dates");
+        var own = bookings.activeAllocation(lineId).id("id");
+        if (allocation.candidates(window, own, false).stream()
+                .noneMatch(RoomAllocationService.Candidate::available))
+            throw customerConflict("Không còn phòng phù hợp cho toàn bộ khoảng ngày mới.");
+        return plan(booking, lineId, change);
+    }
+
+    private static BusinessException customerConflict(String message) {
+        return new BusinessException(ErrorCode.BOOKING_CONFLICT, message);
+    }
+
+    private long save(Row booking, Plan p, Change change, String reason) {
+        long bookingId = booking.id("id");
+        long lineId = p.line().id("id");
         long id =
                 db.insert(
                         "booking_change_requests",
@@ -139,7 +239,17 @@ public class BookingChangeService {
         if (approve) {
             var saved = db.decode(request.s("requested_changes"), Saved.class);
             db.require(saved.bookingVersion() == booking.n("version"), "stale");
-            var p = plan(booking, request.id("booking_room_id"), saved.change());
+            boolean fromCustomer =
+                    db.count(
+                                    "SELECT COUNT(*) FROM customers WHERE id=? AND user_id=?",
+                                    booking.id("customer_id"),
+                                    request.id("requested_by"))
+                            > 0;
+            var p =
+                    fromCustomer && "CHANGE_DATES".equals(request.s("change_type"))
+                            ? planCustomerDates(
+                                    booking, request.id("booking_room_id"), saved.change())
+                            : plan(booking, request.id("booking_room_id"), saved.change());
             db.require(
                     saved.difference().compareTo(p.difference()) == 0
                             && saved.fee().compareTo(p.fee()) == 0,
@@ -147,6 +257,7 @@ public class BookingChangeService {
             apply(booking, requestId, p, note);
         }
         String status = approve ? "APPROVED" : "REJECTED";
+        if (!approve) db.event("CHANGE-REJECT:" + requestId, "BOOKING_CHANGE_REJECTED", bookingId);
         db.update(
                 "UPDATE booking_change_requests SET"
                     + " status=?,handled_by=?,handled_at=CURRENT_TIMESTAMP(6),response_note=? WHERE"

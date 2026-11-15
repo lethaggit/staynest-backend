@@ -130,6 +130,7 @@ public class SecurityConfig {
                                                 "/api/v1/users/profile",
                                                 "/api/v1/users/profile/avatar",
                                                 "/api/v1/users/myBookings",
+                                                "/api/v1/users/myReviews",
                                                 "/api/v1/users/guests",
                                                 "/api/v1/users/guests/*")
                                         .authenticated()
