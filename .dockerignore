@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+.env.*
+target/
+docs/
+uploads/
+*.log
+*.md
+.idea/
+.vscode/
+.mvn/wrapper/maven-wrapper.jar
