@@ -16,7 +16,7 @@ RUN mkdir -p /app/uploads/hotel
 
 COPY --from=build /app/target/hotelmanagement-*.jar /app/app.jar
 
-ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=70.0 -Djava.awt.headless=true"
+ENV JAVA_OPTS="-Xms96m -Xmx256m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Djava.awt.headless=true"
 
 EXPOSE 8080
 
